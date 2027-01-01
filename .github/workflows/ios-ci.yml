@@ -1,0 +1,66 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build, Test & Release Archive Check
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & SDK version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          python3 - <<'EOF'
+          import json, os, subprocess
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in sorted(data["devices"].items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              raise SystemExit("No available iPhone simulator found")
+          runtime, name, udid = candidates[0]
+          print(f"Selected: {name} ({runtime}) -> {udid}", flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"udid={udid}\n")
+              fh.write(f"name={name}\n")
+          EOF
+
+      - name: Build and run unit tests (iOS Simulator)
+        run: |
+          xcodebuild test \
+            -project First_Apple_App.xcodeproj \
+            -scheme First_Apple_App \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify unsigned Release iOS device archive
+        run: |
+          xcodebuild archive \
+            -project First_Apple_App.xcodeproj \
+            -scheme First_Apple_App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/First_Apple_App.xcarchive \
+            CODE_SIGNING_ALLOWED=NO
+          test -f build/First_Apple_App.xcarchive/Products/Applications/First_Apple_App.app/PrivacyInfo.xcprivacy
+          echo "Verified PrivacyInfo.xcprivacy is bundled inside the .app archive."
